@@ -16,9 +16,14 @@ public sealed class NeonOpenApiHttpClient : INeonOpenApiHttpClient
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _clientId = $"{nameof(NeonOpenApiHttpClient)}:{Guid.NewGuid():N}";
+    private const string _cacheKeyPrefix = nameof(NeonOpenApiHttpClient) + ":";
+    private readonly string _clientId = string.Create(_cacheKeyPrefix.Length + 32, Guid.NewGuid(), static (buffer, id) =>
+    {
+        _cacheKeyPrefix.AsSpan().CopyTo(buffer);
+        id.TryFormat(buffer[_cacheKeyPrefix.Length..], out _, "N");
+    });
 
-    private const string _prodBaseUrl = "https://console.neon.tech/api/v2";
+    private static readonly Uri _prodBaseAddress = new("https://console.neon.tech/api/v2");
 
     public NeonOpenApiHttpClient(IHttpClientCache httpClientCache, IConfiguration config)
     {
@@ -28,16 +33,17 @@ public sealed class NeonOpenApiHttpClient : INeonOpenApiHttpClient
 
     public ValueTask<HttpClient> Get(CancellationToken cancellationToken = default)
     {
-        return _httpClientCache.Get(_clientId, (config: _config, baseUrl: _config["Neon:ClientBaseUrl"] ?? _prodBaseUrl), static state =>
+        return _httpClientCache.Get(_clientId, _config, static config =>
         {
-            var apiKey = state.config.GetStringStrict("Neon:ApiKey");
-            string authHeaderName = state.config["Neon:AuthHeaderName"] ?? "Authorization";
-            string authHeaderValueTemplate = state.config["Neon:AuthHeaderValueTemplate"] ?? "Bearer {token}";
-            string authHeaderValue = authHeaderValueTemplate.Replace("{token}", apiKey, StringComparison.Ordinal);
+            string? baseUrl = config["Neon:ClientBaseUrl"];
+            var apiKey = config.GetStringStrict("Neon:ApiKey");
+            string authHeaderName = config["Neon:AuthHeaderName"] ?? "Authorization";
+            string? template = config["Neon:AuthHeaderValueTemplate"];
+            string authHeaderValue = template is null ? "Bearer " + apiKey : template.Replace("{token}", apiKey, StringComparison.Ordinal);
 
             return new HttpClientOptions
             {
-                BaseAddress = new Uri(state.baseUrl),
+                BaseAddress = baseUrl is null ? _prodBaseAddress : new Uri(baseUrl),
                 DefaultRequestHeaders = new Dictionary<string, string>
                 {
                     {authHeaderName, authHeaderValue},
